@@ -4166,7 +4166,6 @@ restart:
 		return -err;
 	}
 	if ((size_t)res < sizeof(struct fuse_in_header)) {
-		fuse_log(FUSE_LOG_ERR, "short read on fuse device\n");
 		return -EIO;
 	}
 
