@@ -1,7 +1,11 @@
-examples = [ 'passthrough', 'passthrough_fh',
-             'hello', 'hello_ll',
-             'printcap', 'ioctl_client', 'ioctl_ll_client', 'poll_client',
-             'ioctl', 'ioctl_ll', 'cuse', 'cuse_client' ]
+if platform == 'darwin'
+    examples = [ 'hello', 'hello_ll', 'printcap' ]
+else
+    examples = [ 'passthrough', 'passthrough_fh',
+                 'hello', 'hello_ll',
+                 'printcap', 'ioctl_client', 'ioctl_ll_client', 'poll_client',
+                 'ioctl', 'ioctl_ll', 'cuse', 'cuse_client' ]
+endif
 
 if not platform.endswith('bsd') and platform != 'dragonfly'
     examples += [ 'passthrough_ll', 'hello_ll_uds' ]
@@ -12,12 +16,15 @@ if not platform.endswith('bsd') and platform != 'dragonfly'
     examples += [ 'null' ]
 endif
 
-threaded_examples = [ 'notify_inval_inode',
-                      'invalidate_path',
-                      'notify_store_retrieve',
-                      'notify_inval_entry',
-                      'poll',
-		      'notify_prune' ]
+threaded_examples = []
+if platform != 'darwin'
+    threaded_examples = [ 'notify_inval_inode',
+                          'invalidate_path',
+                          'notify_store_retrieve',
+                          'notify_inval_entry',
+                          'poll',
+		          'notify_prune' ]
+endif
 
 foreach ex : examples
     executable(ex, ex + '.c',
