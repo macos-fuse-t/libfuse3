@@ -7,6 +7,7 @@ SERVER_BIN="${FUSE_NFSSRV_PATH:-/Users/alexf/work/new_fuse/go-nfsv4/go-nfsv4}"
 MOUNT_DIR="${MOUNT_DIR:-/tmp/libfuse3-smoke-mnt}"
 LOG_FILE="${LOG_FILE:-/tmp/libfuse3-smoke-hello-ll.log}"
 EXPECT_OUTSIZE="${EXPECT_OUTSIZE:-40}"
+EXPECT_GETATTR_OUTSIZE="${EXPECT_GETATTR_OUTSIZE:-120}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "This smoke script is intended for macOS." >&2
@@ -44,6 +45,8 @@ child_pid=$!
 found_init=0
 found_init_reply=0
 found_expected_outsize=0
+found_getattr=0
+found_expected_getattr_outsize=0
 
 for _ in {1..20}; do
   if [[ -f "$LOG_FILE" ]]; then
@@ -56,9 +59,15 @@ for _ in {1..20}; do
     if grep -q "success, outsize: $EXPECT_OUTSIZE" "$LOG_FILE"; then
       found_expected_outsize=1
     fi
+    if grep -q 'opcode: GETATTR (3)' "$LOG_FILE"; then
+      found_getattr=1
+    fi
+    if grep -q "success, outsize: $EXPECT_GETATTR_OUTSIZE" "$LOG_FILE"; then
+      found_expected_getattr_outsize=1
+    fi
   fi
 
-  if [[ $found_init -eq 1 && $found_init_reply -eq 1 && $found_expected_outsize -eq 1 ]]; then
+  if [[ $found_init -eq 1 && $found_init_reply -eq 1 && $found_expected_outsize -eq 1 && $found_getattr -eq 1 && $found_expected_getattr_outsize -eq 1 ]]; then
     break
   fi
 
@@ -88,5 +97,13 @@ if [[ $found_expected_outsize -ne 1 ]]; then
   echo "Smoke failed: expected INIT outsize $EXPECT_OUTSIZE was not observed." >&2
   exit 1
 fi
+if [[ $found_getattr -ne 1 ]]; then
+  echo "Smoke failed: GETATTR request was not observed after INIT." >&2
+  exit 1
+fi
+if [[ $found_expected_getattr_outsize -ne 1 ]]; then
+  echo "Smoke failed: expected GETATTR outsize $EXPECT_GETATTR_OUTSIZE was not observed." >&2
+  exit 1
+fi
 
-echo "Smoke passed: hello_ll completed INIT with expected outsize $EXPECT_OUTSIZE."
+echo "Smoke passed: hello_ll completed extended INIT and GETATTR with expected reply sizes."
