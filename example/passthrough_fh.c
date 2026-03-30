@@ -155,19 +155,24 @@ static int xmp_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 	struct xmp_dirp *d = get_dirp(fi);
 
 	(void) path;
+#ifdef __APPLE__
+	(void) offset;
+	rewinddir(d->dp);
+	d->entry = NULL;
+	d->offset = 0;
+#else
 	if (offset != d->offset) {
-#if !defined(__FreeBSD__) && !defined(__APPLE__)
+#if !defined(__FreeBSD__)
 		seekdir(d->dp, offset);
 #else
 		/* Subtract the one that we add when calling
-		   telldir() below. macOS can also report 0 for the
-		   first valid directory position, but libfuse treats
-		   0 as "offsets unsupported". */
+		   telldir() below. */
 		seekdir(d->dp, offset-1);
 #endif
 		d->entry = NULL;
 		d->offset = offset;
 	}
+#endif
 	while (1) {
 		struct stat st;
 		off_t nextoff;
@@ -194,12 +199,15 @@ static int xmp_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 			st.st_mode = d->entry->d_type << 12;
 		}
 		nextoff = telldir(d->dp);
-#if defined(__FreeBSD__) || defined(__APPLE__)
+#if defined(__FreeBSD__)
 		/* On FreeBSD and macOS, telldir() may return 0 the first
 		   time it is called. But for libfuse, an offset of zero
 		   means that offsets are not supported, so we shift
 		   everything by one. */
 		nextoff++;
+#endif
+#ifdef __APPLE__
+		nextoff = 0;
 #endif
 		if (filler(buf, d->entry->d_name, &st, nextoff, fill_flags))
 			break;
