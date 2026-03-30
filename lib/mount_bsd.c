@@ -258,8 +258,10 @@ void destroy_mount_opts(struct mount_opts *mo)
 	free(mo);
 }
 
-int fuse_kern_mount(const char *mountpoint, struct mount_opts *mo)
+int fuse_kern_mount(struct fuse_session *se, const char *mountpoint,
+		    struct mount_opts *mo)
 {
+	(void) se;
 	/* mount util should not try to spawn the daemon */
 	setenv("MOUNT_FUSEFS_SAFE", "1", 1);
 	/* to notify the mount util it's called from lib */

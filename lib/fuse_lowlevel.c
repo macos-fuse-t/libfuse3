@@ -28,7 +28,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
+#ifndef __APPLE__
 #include <sys/eventfd.h>
+#endif
 #include <stdalign.h>
 #include <string.h>
 #include <unistd.h>
@@ -4443,7 +4445,7 @@ int fuse_session_mount(struct fuse_session *se, const char *_mountpoint)
 	}
 
 	/* Open channel */
-	fd = fuse_kern_mount(mountpoint, se->mo);
+	fd = fuse_kern_mount(se, mountpoint, se->mo);
 	if (fd == -1)
 		goto error_out;
 	se->fd = fd;
@@ -4570,6 +4572,7 @@ int fuse_session_exited(struct fuse_session *se)
 	return exited ? 1 : 0;
 }
 
+#ifndef __APPLE__
 static void fuse_tt_destruct(struct fuse_timeout_thread *tt)
 {
 	if (tt->eventfd != -1)
@@ -4753,3 +4756,20 @@ void fuse_session_stop_teardown_watchdog(void *data)
 	pthread_join(tt->thread_id, NULL);
 	fuse_tt_destruct(tt);
 }
+#else
+void *fuse_session_start_teardown_watchdog(struct fuse_session *se,
+					   int timeout_sec, fuse_timeout_cb cb,
+					   void *cb_data)
+{
+	(void) se;
+	(void) timeout_sec;
+	(void) cb;
+	(void) cb_data;
+	return NULL;
+}
+
+void fuse_session_stop_teardown_watchdog(void *data)
+{
+	(void) data;
+}
+#endif

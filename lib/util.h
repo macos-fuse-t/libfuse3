@@ -41,9 +41,9 @@ static inline uint64_t fuse_higher_32_bits(uint64_t nr)
 	})
 
 #if __has_attribute(__fallthrough__)
-#define fallthrough __attribute__((__fallthrough__))
+#define FUSE_FALLTHROUGH __attribute__((__fallthrough__))
 #else
-#define fallthrough do {} while (0)
+#define FUSE_FALLTHROUGH do {} while (0)
 #endif
 
 #endif /* FUSE_UTIL_H_ */

@@ -6,6 +6,9 @@ libfuse_sources = ['fuse.c', 'fuse_i.h', 'fuse_loop.c', 'fuse_loop_mt.c',
 
 if host_machine.system().startswith('linux')
    libfuse_sources += [ 'mount.c' ]
+elif host_machine.system() == 'darwin'
+   libfuse_sources += [ 'mount_darwin.c', 'fuse_darwin.c',
+                        'fuse_darwin_private.h' ]
 else
    libfuse_sources += [ 'mount_bsd.c' ]
 endif
@@ -25,6 +28,11 @@ if private_cfg.get('HAVE_URING', false)
   deps += [ dependency('numa') ]
 endif
 
+if host_machine.system() == 'darwin'
+   deps += [ dependency('appleframeworks',
+                        modules: ['CoreFoundation', 'DiskArbitration']) ]
+endif
+
 
 
 libdl = cc.find_library('dl', required: false)
@@ -35,12 +43,22 @@ endif
 if host_machine.system().startswith('netbsd')
    deps += [ cc.find_library('perfuse'),
              cc.find_library('puffs') ]
+elif host_machine.system() == 'darwin'
+   # librt is not provided separately on macOS.
 else
    # Required for clock_gettime before glibc 2.17
    deps += cc.find_library('rt')
 endif
 
 fusermount_path = join_paths(get_option('prefix'), get_option('bindir'))
+link_depends = []
+link_args = []
+if host_machine.system() != 'darwin'
+  link_depends = 'fuse_versionscript'
+  link_args = ['-Wl,--version-script,' + meson.current_source_dir()
+               + '/fuse_versionscript' ]
+endif
+
 libfuse = library('fuse3',
                   libfuse_sources,
                   version: base_version,
@@ -48,11 +66,10 @@ libfuse = library('fuse3',
                   include_directories: include_dirs,
                   dependencies: deps,
                   install: true,
-                  link_depends: 'fuse_versionscript',
+                  link_depends: link_depends,
                   c_args: [ '-DFUSE_USE_VERSION=317',
                             '-DFUSERMOUNT_DIR="@0@"'.format(fusermount_path) ],
-                  link_args: ['-Wl,--version-script,' + meson.current_source_dir()
-                              + '/fuse_versionscript' ])
+                  link_args: link_args)
 
 pkg = import('pkgconfig')
 pkg.generate(libraries: [ libfuse, '-lpthread' ],

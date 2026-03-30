@@ -2848,12 +2848,18 @@ static void fuse_lib_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr,
 			if (valid & FUSE_SET_ATTR_ATIME_NOW)
 				tv[0].tv_nsec = UTIME_NOW;
 			else if (valid & FUSE_SET_ATTR_ATIME)
-				tv[0] = attr->st_atim;
+				tv[0] = (struct timespec) {
+					.tv_sec = attr->st_atime,
+					.tv_nsec = ST_ATIM_NSEC(attr),
+				};
 
 			if (valid & FUSE_SET_ATTR_MTIME_NOW)
 				tv[1].tv_nsec = UTIME_NOW;
 			else if (valid & FUSE_SET_ATTR_MTIME)
-				tv[1] = attr->st_mtim;
+				tv[1] = (struct timespec) {
+					.tv_sec = attr->st_mtime,
+					.tv_nsec = ST_MTIM_NSEC(attr),
+				};
 
 			err = fuse_fs_utimens(f->fs, path, tv, fi);
 		} else

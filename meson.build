@@ -24,11 +24,7 @@ FUSE_HOTFIX_VERSION = version_list[2]
 FUSE_RC_VERSION = version_parts.length() > 1 ? version_parts[1] : ''
 
 platform = host_machine.system()
-if platform == 'darwin'
-  error('libfuse does not support OS-X.\n' +
-        'Take a look at http://osxfuse.github.io/ or the more recent\n' +
-        'https://www.fuse-t.org/ instead')
-elif platform == 'cygwin' or platform == 'windows'
+if platform == 'cygwin' or platform == 'windows'
   error('libfuse does not support Windows.\n' +
         'Take a look at http://www.secfs.net/winfsp/ instead')       
 endif
@@ -329,4 +325,3 @@ endif
 foreach n : subdirs
     subdir(n)
 endforeach
-

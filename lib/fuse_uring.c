@@ -673,7 +673,7 @@ static int fuse_uring_queue_handle_cqes(struct fuse_ring_queue *queue)
 
 			switch (err) {
 			case -EAGAIN:
-				fallthrough;
+				FUSE_FALLTHROUGH;
 			case -EINTR:
 				ent = io_uring_cqe_get_data(cqe);
 				fuse_uring_resubmit(queue, ent);

@@ -679,10 +679,13 @@ void destroy_mount_opts(struct mount_opts *mo)
 }
 
 
-int fuse_kern_mount(const char *mountpoint, struct mount_opts *mo)
+int fuse_kern_mount(struct fuse_session *se, const char *mountpoint,
+		    struct mount_opts *mo)
 {
 	int res = -1;
 	char *mnt_opts = NULL;
+
+	(void) se;
 
 	res = -1;
 	if (get_mnt_flag_opts(&mnt_opts, mo->flags) == -1)
