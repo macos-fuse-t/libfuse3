@@ -222,6 +222,9 @@ unsigned get_max_read(struct mount_opts *o);
 void fuse_kern_unmount(const char *mountpoint, int fd);
 int fuse_kern_mount(struct fuse_session *se, const char *mountpoint,
 		    struct mount_opts *mo);
+#ifdef __APPLE__
+void fuse_darwin_session_terminate(struct fuse_session *se);
+#endif
 
 int fuse_send_reply_iov_nofree(fuse_req_t req, int error, struct iovec *iov,
 			       int count);

@@ -38,6 +38,9 @@
 #include <errno.h>
 #include <assert.h>
 #include <sys/file.h>
+#ifdef __APPLE__
+#include <sys/socket.h>
+#endif
 #include <sys/ioctl.h>
 #include <stdalign.h>
 #include <poll.h>
@@ -4553,6 +4556,10 @@ __attribute__((no_sanitize_thread))
 void fuse_session_exit(struct fuse_session *se)
 {
 	atomic_store_explicit(&se->mt_exited, 1, memory_order_relaxed);
+#ifdef __APPLE__
+	if (se != NULL)
+		fuse_darwin_session_terminate(se);
+#endif
 	sem_post(&se->mt_finish);
 }
 

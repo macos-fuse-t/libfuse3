@@ -38,6 +38,7 @@ static int debug_mode;
 
 static pid_t cpid = -1;
 static pthread_t mount_wait_thread;
+static int monitor_fd = -1;
 static pthread_mutex_t darwin_read_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t darwin_write_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -382,6 +383,65 @@ static const struct fuse_custom_io fuse_darwin_io = {
 	.clone_fd = NULL,
 };
 
+void fuse_darwin_session_terminate(struct fuse_session *se)
+{
+	if (se != NULL && se->fd >= 0)
+		(void) shutdown(se->fd, SHUT_RDWR);
+
+	if (monitor_fd >= 0) {
+		close(monitor_fd);
+		monitor_fd = -1;
+	}
+}
+
+static void fuse_wait_for_child_exit(pid_t pid)
+{
+	const int grace_checks = 50;
+	const int term_checks = 20;
+	int status = 0;
+	int checks;
+
+	if (pid <= 0)
+		return;
+
+	for (checks = 0; checks < grace_checks; checks++) {
+		pid_t rv = waitpid(pid, &status, WNOHANG);
+		if (rv == pid)
+			return;
+		if (rv == -1) {
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		usleep(100000);
+	}
+
+	fuse_log(FUSE_LOG_WARNING,
+		 "fuse: helper pid %d did not exit after unmount, sending SIGTERM\n",
+		 (int) pid);
+	(void) kill(pid, SIGTERM);
+	for (checks = 0; checks < term_checks; checks++) {
+		pid_t rv = waitpid(pid, &status, WNOHANG);
+		if (rv == pid)
+			return;
+		if (rv == -1) {
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		usleep(100000);
+	}
+
+	fuse_log(FUSE_LOG_WARNING,
+		 "fuse: helper pid %d still alive, sending SIGKILL\n",
+		 (int) pid);
+	(void) kill(pid, SIGKILL);
+	while (waitpid(pid, &status, 0) == -1) {
+		if (errno != EINTR)
+			break;
+	}
+}
+
 static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
 {
 	int fd = -1;
@@ -513,6 +573,7 @@ static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
 	close(fds[0]);
 	close(mon_fds[0]);
 	fd = fds[1];
+	monitor_fd = mon_fds[1];
 
 	if (getenv("FUSE_NO_MOUNT") == NULL) {
 		struct fuse_mount_core_wait_arg *arg;
@@ -535,6 +596,7 @@ static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
 out_fail_fd:
 	close(fd);
 	close(mon_fds[1]);
+	monitor_fd = -1;
 	fd = -1;
 	goto out_free;
 out_close_all:
@@ -598,9 +660,13 @@ void fuse_kern_unmount(const char *mountpoint, int fd)
 		close(fd);
 	}
 
+	if (monitor_fd >= 0) {
+		close(monitor_fd);
+		monitor_fd = -1;
+	}
+
 	if (cpid != -1) {
-		int status = 0;
-		waitpid(cpid, &status, 0);
+		fuse_wait_for_child_exit(cpid);
 		cpid = -1;
 	}
 
