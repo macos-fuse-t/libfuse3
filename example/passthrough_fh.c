@@ -529,7 +529,7 @@ static int xmp_fallocate(const char *path, int mode,
 static int xmp_setxattr(const char *path, const char *name, const char *value,
 			size_t size, int flags)
 {
-	int res = lsetxattr(path, name, value, size, flags);
+	int res = passthrough_lsetxattr(path, name, value, size, flags);
 	if (res == -1)
 		return -errno;
 	return 0;
@@ -538,7 +538,7 @@ static int xmp_setxattr(const char *path, const char *name, const char *value,
 static int xmp_getxattr(const char *path, const char *name, char *value,
 			size_t size)
 {
-	int res = lgetxattr(path, name, value, size);
+	int res = passthrough_lgetxattr(path, name, value, size);
 	if (res == -1)
 		return -errno;
 	return res;
@@ -546,7 +546,7 @@ static int xmp_getxattr(const char *path, const char *name, char *value,
 
 static int xmp_listxattr(const char *path, char *list, size_t size)
 {
-	int res = llistxattr(path, list, size);
+	int res = passthrough_llistxattr(path, list, size);
 	if (res == -1)
 		return -errno;
 	return res;
@@ -554,7 +554,7 @@ static int xmp_listxattr(const char *path, char *list, size_t size)
 
 static int xmp_removexattr(const char *path, const char *name)
 {
-	int res = lremovexattr(path, name);
+	int res = passthrough_lremovexattr(path, name);
 	if (res == -1)
 		return -errno;
 	return 0;

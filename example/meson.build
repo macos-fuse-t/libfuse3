@@ -1,5 +1,6 @@
 if platform == 'darwin'
-    examples = [ 'hello', 'hello_ll', 'printcap' ]
+    examples = [ 'passthrough', 'passthrough_fh',
+                 'hello', 'hello_ll', 'printcap' ]
 else
     examples = [ 'passthrough', 'passthrough_fh',
                  'hello', 'hello_ll',
@@ -7,7 +8,7 @@ else
                  'ioctl', 'ioctl_ll', 'cuse', 'cuse_client' ]
 endif
 
-if not platform.endswith('bsd') and platform != 'dragonfly'
+if platform != 'darwin' and not platform.endswith('bsd') and platform != 'dragonfly'
     examples += [ 'passthrough_ll', 'hello_ll_uds' ]
 
     # According to Conrad Meyer <cem@freebsd.org>, FreeBSD doesn't
@@ -39,7 +40,7 @@ foreach ex : threaded_examples
                install: false)
 endforeach
 
-if platform != 'dragonfly' and add_languages('cpp', required : false)
+if platform != 'darwin' and platform != 'dragonfly' and add_languages('cpp', required : false)
     executable('passthrough_hp', 'passthrough_hp.cc',
                dependencies: [ thread_dep, libfuse_dep ],
                install: false)

@@ -31,10 +31,59 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef HAVE_SETXATTR
+#include <sys/xattr.h>
+#endif
 
 #ifdef __FreeBSD__
 #include <sys/socket.h>
 #include <sys/un.h>
+#endif
+
+#ifndef O_DIRECT
+#define O_DIRECT 0
+#endif
+
+#ifdef HAVE_SETXATTR
+static inline int passthrough_lsetxattr(const char *path, const char *name,
+					const void *value, size_t size,
+					int flags)
+{
+#ifdef __APPLE__
+	return setxattr(path, name, value, size, 0, flags | XATTR_NOFOLLOW);
+#else
+	return lsetxattr(path, name, value, size, flags);
+#endif
+}
+
+static inline ssize_t passthrough_lgetxattr(const char *path, const char *name,
+					    void *value, size_t size)
+{
+#ifdef __APPLE__
+	return getxattr(path, name, value, size, 0, XATTR_NOFOLLOW);
+#else
+	return lgetxattr(path, name, value, size);
+#endif
+}
+
+static inline ssize_t passthrough_llistxattr(const char *path, char *list,
+					     size_t size)
+{
+#ifdef __APPLE__
+	return listxattr(path, list, size, XATTR_NOFOLLOW);
+#else
+	return llistxattr(path, list, size);
+#endif
+}
+
+static inline int passthrough_lremovexattr(const char *path, const char *name)
+{
+#ifdef __APPLE__
+	return removexattr(path, name, XATTR_NOFOLLOW);
+#else
+	return lremovexattr(path, name);
+#endif
+}
 #endif
 
 static inline int do_fallocate(int fd, int mode, off_t offset, off_t length)

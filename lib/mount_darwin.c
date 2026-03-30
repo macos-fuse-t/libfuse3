@@ -327,6 +327,7 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 				       void *userdata)
 {
 	struct fuse_in_header *hdr = buf;
+	size_t body_len;
 	int res;
 
 	(void) userdata;
@@ -343,9 +344,14 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 		res = -EIO;
 		goto out;
 	}
+	body_len = hdr->len - sizeof(*hdr);
+	if (body_len == 0) {
+		res = (int) hdr->len;
+		goto out;
+	}
 
 	res = fuse_darwin_read_exact(fd, (char *) buf + sizeof(*hdr),
-				     hdr->len - sizeof(*hdr));
+				     body_len);
 	if (res <= 0)
 		goto out;
 
