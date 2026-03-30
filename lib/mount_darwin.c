@@ -42,6 +42,11 @@ static int monitor_fd = -1;
 static pthread_mutex_t darwin_read_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t darwin_write_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void fuse_darwin_unlock_mutex(void *arg)
+{
+	pthread_mutex_unlock((pthread_mutex_t *) arg);
+}
+
 enum {
 	KEY_ALLOW_ROOT,
 	KEY_AUTO_CACHE,
@@ -336,6 +341,7 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 		return -EINVAL;
 
 	pthread_mutex_lock(&darwin_read_lock);
+	pthread_cleanup_push(fuse_darwin_unlock_mutex, &darwin_read_lock);
 
 	res = fuse_darwin_read_exact(fd, buf, sizeof(*hdr));
 	if (res <= 0)
@@ -359,7 +365,7 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 	res = (int) hdr->len;
 
 out:
-	pthread_mutex_unlock(&darwin_read_lock);
+	pthread_cleanup_pop(1);
 	return res;
 }
 
@@ -370,8 +376,9 @@ static ssize_t fuse_darwin_stream_writev(int fd, struct iovec *iov, int count,
 
 	(void) userdata;
 	pthread_mutex_lock(&darwin_write_lock);
+	pthread_cleanup_push(fuse_darwin_unlock_mutex, &darwin_write_lock);
 	res = writev(fd, iov, count);
-	pthread_mutex_unlock(&darwin_write_lock);
+	pthread_cleanup_pop(1);
 	return res;
 }
 
