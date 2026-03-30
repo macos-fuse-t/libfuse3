@@ -32,9 +32,58 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <assert.h>
+#ifdef __APPLE__
+#include <sys/stdio.h>
+#endif
 
-static const char *hello_str = "Hello World!\n";
-static const char *hello_name = "hello";
+struct hello_entry {
+	fuse_ino_t ino;
+	char name[32];
+	const char *data;
+};
+
+static struct hello_entry hello_entries[] = {
+	{ 2, "hello", "Hello World!\n" },
+	{ 3, "world", "Second file\n" },
+};
+
+static const size_t hello_entry_count = sizeof(hello_entries) / sizeof(hello_entries[0]);
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE 1
+#endif
+
+#ifndef RENAME_EXCHANGE
+#define RENAME_EXCHANGE 2
+#endif
+
+static struct hello_entry *hello_find_by_ino(fuse_ino_t ino)
+{
+	size_t i;
+
+	for (i = 0; i < hello_entry_count; i++) {
+		if (hello_entries[i].ino == ino)
+			return &hello_entries[i];
+	}
+	return NULL;
+}
+
+static struct hello_entry *hello_find_by_name(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < hello_entry_count; i++) {
+		if (strcmp(hello_entries[i].name, name) == 0)
+			return &hello_entries[i];
+	}
+	return NULL;
+}
+
+static void hello_reset_entries(void)
+{
+	strcpy(hello_entries[0].name, "hello");
+	strcpy(hello_entries[1].name, "world");
+}
 
 static int hello_stat(fuse_ino_t ino, struct stat *stbuf)
 {
@@ -45,14 +94,16 @@ static int hello_stat(fuse_ino_t ino, struct stat *stbuf)
 		stbuf->st_nlink = 2;
 		break;
 
-	case 2:
-		stbuf->st_mode = S_IFREG | 0444;
-		stbuf->st_nlink = 1;
-		stbuf->st_size = strlen(hello_str);
-		break;
-
 	default:
-		return -1;
+	{
+		struct hello_entry *entry = hello_find_by_ino(ino);
+		if (entry == NULL)
+			return -1;
+		stbuf->st_mode = S_IFREG | 0644;
+		stbuf->st_nlink = 1;
+		stbuf->st_size = strlen(entry->data);
+		break;
+	}
 	}
 	return 0;
 }
@@ -67,6 +118,11 @@ static void hello_ll_init(void *userdata, struct fuse_conn_info *conn)
 	/* Test setting flags the old way */
 	conn->want = FUSE_CAP_ASYNC_READ;
 	conn->want &= ~FUSE_CAP_ASYNC_READ;
+	conn->want |= FUSE_CAP_READDIRPLUS;
+	conn->want |= FUSE_CAP_READDIRPLUS_AUTO;
+	conn->want |= FUSE_CAP_SETXATTR_EXT;
+
+	hello_reset_entries();
 }
 
 static void hello_ll_getattr(fuse_req_t req, fuse_ino_t ino,
@@ -86,12 +142,18 @@ static void hello_ll_getattr(fuse_req_t req, fuse_ino_t ino,
 static void hello_ll_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
 {
 	struct fuse_entry_param e;
+	struct hello_entry *entry;
 
-	if (parent != 1 || strcmp(name, hello_name) != 0)
+	if (parent != 1)
 		fuse_reply_err(req, ENOENT);
 	else {
+		entry = hello_find_by_name(name);
+		if (entry == NULL) {
+			fuse_reply_err(req, ENOENT);
+			return;
+		}
 		memset(&e, 0, sizeof(e));
-		e.ino = 2;
+		e.ino = entry->ino;
 		e.attr_timeout = 1.0;
 		e.entry_timeout = 1.0;
 		hello_stat(e.ino, &e.attr);
@@ -118,6 +180,24 @@ static void dirbuf_add(fuse_req_t req, struct dirbuf *b, const char *name,
 			  b->size);
 }
 
+static void dirbuf_add_plus(fuse_req_t req, struct dirbuf *b, const char *name,
+			    fuse_ino_t ino)
+{
+	struct fuse_entry_param e;
+	size_t oldsize = b->size;
+
+	memset(&e, 0, sizeof(e));
+	e.ino = ino;
+	e.attr_timeout = 1.0;
+	e.entry_timeout = 1.0;
+	hello_stat(ino, &e.attr);
+
+	b->size += fuse_add_direntry_plus(req, NULL, 0, name, &e, b->size);
+	b->p = (char *) realloc(b->p, b->size);
+	fuse_add_direntry_plus(req, b->p + oldsize, b->size - oldsize, name, &e,
+			       b->size);
+}
+
 #define min(x, y) ((x) < (y) ? (x) : (y))
 
 static int reply_buf_limited(fuse_req_t req, const char *buf, size_t bufsize,
@@ -139,11 +219,35 @@ static void hello_ll_readdir(fuse_req_t req, fuse_ino_t ino, size_t size,
 		fuse_reply_err(req, ENOTDIR);
 	else {
 		struct dirbuf b;
+		size_t i;
 
 		memset(&b, 0, sizeof(b));
 		dirbuf_add(req, &b, ".", 1);
 		dirbuf_add(req, &b, "..", 1);
-		dirbuf_add(req, &b, hello_name, 2);
+		for (i = 0; i < hello_entry_count; i++)
+			dirbuf_add(req, &b, hello_entries[i].name, hello_entries[i].ino);
+		reply_buf_limited(req, b.p, b.size, off, size);
+		free(b.p);
+	}
+}
+
+static void hello_ll_readdirplus(fuse_req_t req, fuse_ino_t ino, size_t size,
+				 off_t off, struct fuse_file_info *fi)
+{
+	(void) fi;
+
+	if (ino != 1)
+		fuse_reply_err(req, ENOTDIR);
+	else {
+		struct dirbuf b;
+		size_t i;
+
+		memset(&b, 0, sizeof(b));
+		dirbuf_add_plus(req, &b, ".", 1);
+		dirbuf_add_plus(req, &b, "..", 1);
+		for (i = 0; i < hello_entry_count; i++)
+			dirbuf_add_plus(req, &b, hello_entries[i].name,
+					hello_entries[i].ino);
 		reply_buf_limited(req, b.p, b.size, off, size);
 		free(b.p);
 	}
@@ -152,7 +256,9 @@ static void hello_ll_readdir(fuse_req_t req, fuse_ino_t ino, size_t size,
 static void hello_ll_open(fuse_req_t req, fuse_ino_t ino,
 			  struct fuse_file_info *fi)
 {
-	if (ino != 2)
+	struct hello_entry *entry = hello_find_by_ino(ino);
+
+	if (entry == NULL)
 		fuse_reply_err(req, EISDIR);
 	else if ((fi->flags & O_ACCMODE) != O_RDONLY)
 		fuse_reply_err(req, EACCES);
@@ -163,17 +269,22 @@ static void hello_ll_open(fuse_req_t req, fuse_ino_t ino,
 static void hello_ll_read(fuse_req_t req, fuse_ino_t ino, size_t size,
 			  off_t off, struct fuse_file_info *fi)
 {
+	struct hello_entry *entry = hello_find_by_ino(ino);
+
 	(void) fi;
 
-	assert(ino == 2);
-	reply_buf_limited(req, hello_str, strlen(hello_str), off, size);
+	if (entry == NULL) {
+		fuse_reply_err(req, ENOENT);
+		return;
+	}
+	reply_buf_limited(req, entry->data, strlen(entry->data), off, size);
 }
 
 static void hello_ll_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name,
 							  size_t size)
 {
 	(void)size;
-	assert(ino == 1 || ino == 2);
+	assert(ino == 1 || ino == 2 || ino == 3);
 	if (strcmp(name, "hello_ll_getxattr_name") == 0)
 	{
 		const char *buf = "hello_ll_getxattr_value";
@@ -190,7 +301,7 @@ static void hello_ll_setxattr(fuse_req_t req, fuse_ino_t ino, const char *name,
 {
 	(void)flags;
 	(void)size;
-	assert(ino == 1 || ino == 2);
+	assert(ino == 1 || ino == 2 || ino == 3);
 	const char* exp_val = "hello_ll_setxattr_value";
 	if (strcmp(name, "hello_ll_setxattr_name") == 0 &&
 	    strlen(exp_val) == size &&
@@ -206,7 +317,7 @@ static void hello_ll_setxattr(fuse_req_t req, fuse_ino_t ino, const char *name,
 
 static void hello_ll_removexattr(fuse_req_t req, fuse_ino_t ino, const char *name)
 {
-	assert(ino == 1 || ino == 2);
+	assert(ino == 1 || ino == 2 || ino == 3);
 	if (strcmp(name, "hello_ll_removexattr_name") == 0)
 	{
 		fuse_reply_err(req, 0);
@@ -217,11 +328,67 @@ static void hello_ll_removexattr(fuse_req_t req, fuse_ino_t ino, const char *nam
 	}
 }
 
+static void hello_ll_rename(fuse_req_t req, fuse_ino_t parent, const char *name,
+			    fuse_ino_t newparent, const char *newname,
+			    unsigned int flags)
+{
+	struct hello_entry *src;
+	struct hello_entry *dst;
+
+	if (parent != 1 || newparent != 1) {
+		fuse_reply_err(req, EXDEV);
+		return;
+	}
+
+	src = hello_find_by_name(name);
+	if (src == NULL) {
+		fuse_reply_err(req, ENOENT);
+		return;
+	}
+	dst = hello_find_by_name(newname);
+
+	if (flags == RENAME_EXCHANGE) {
+		char tmp[sizeof(src->name)];
+
+		if (dst == NULL) {
+			fuse_reply_err(req, ENOENT);
+			return;
+		}
+		strcpy(tmp, src->name);
+		strcpy(src->name, dst->name);
+		strcpy(dst->name, tmp);
+		fuse_reply_err(req, 0);
+		return;
+	}
+
+	if (flags == RENAME_NOREPLACE || flags == RENAME_EXCL) {
+		if (dst != NULL) {
+			fuse_reply_err(req, EEXIST);
+			return;
+		}
+		strcpy(src->name, newname);
+		fuse_reply_err(req, 0);
+		return;
+	}
+
+	if (flags != 0) {
+		fuse_reply_err(req, EINVAL);
+		return;
+	}
+
+	if (dst != NULL && dst != src)
+		dst->name[0] = '\0';
+	strcpy(src->name, newname);
+	fuse_reply_err(req, 0);
+}
+
 static const struct fuse_lowlevel_ops hello_ll_oper = {
 	.init = hello_ll_init,
 	.lookup = hello_ll_lookup,
 	.getattr = hello_ll_getattr,
 	.readdir = hello_ll_readdir,
+	.readdirplus = hello_ll_readdirplus,
+	.rename = hello_ll_rename,
 	.open = hello_ll_open,
 	.read = hello_ll_read,
 	.setxattr = hello_ll_setxattr,
