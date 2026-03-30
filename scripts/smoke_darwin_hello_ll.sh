@@ -6,6 +6,7 @@ BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/build-darwin}"
 SERVER_BIN="${FUSE_NFSSRV_PATH:-/Users/alexf/work/new_fuse/go-nfsv4/go-nfsv4}"
 MOUNT_DIR="${MOUNT_DIR:-/tmp/libfuse3-smoke-mnt}"
 LOG_FILE="${LOG_FILE:-/tmp/libfuse3-smoke-hello-ll.log}"
+EXPECT_OUTSIZE="${EXPECT_OUTSIZE:-40}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "This smoke script is intended for macOS." >&2
@@ -42,6 +43,7 @@ child_pid=$!
 
 found_init=0
 found_init_reply=0
+found_expected_outsize=0
 
 for _ in {1..20}; do
   if [[ -f "$LOG_FILE" ]]; then
@@ -51,9 +53,12 @@ for _ in {1..20}; do
     if grep -q 'success, outsize:' "$LOG_FILE"; then
       found_init_reply=1
     fi
+    if grep -q "success, outsize: $EXPECT_OUTSIZE" "$LOG_FILE"; then
+      found_expected_outsize=1
+    fi
   fi
 
-  if [[ $found_init -eq 1 && $found_init_reply -eq 1 ]]; then
+  if [[ $found_init -eq 1 && $found_init_reply -eq 1 && $found_expected_outsize -eq 1 ]]; then
     break
   fi
 
@@ -79,5 +84,9 @@ if [[ $found_init_reply -ne 1 ]]; then
   echo "Smoke failed: INIT reply success was not observed." >&2
   exit 1
 fi
+if [[ $found_expected_outsize -ne 1 ]]; then
+  echo "Smoke failed: expected INIT outsize $EXPECT_OUTSIZE was not observed." >&2
+  exit 1
+fi
 
-echo "Smoke passed: hello_ll completed INIT against go-nfsv4."
+echo "Smoke passed: hello_ll completed INIT with expected outsize $EXPECT_OUTSIZE."
