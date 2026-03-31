@@ -344,10 +344,19 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 	pthread_cleanup_push(fuse_darwin_unlock_mutex, &darwin_read_lock);
 
 	res = fuse_darwin_read_exact(fd, buf, sizeof(*hdr));
-	if (res <= 0)
+	if (res < 0) {
+		fuse_log(FUSE_LOG_ERR,
+				 "fuse: failed reading request header: %s\n",
+				 strerror(-res));
+		goto out;
+	}
+	if (res == 0)
 		goto out;
 
 	if (hdr->len < sizeof(*hdr) || hdr->len > buf_len) {
+		fuse_log(FUSE_LOG_ERR,
+			 "fuse: invalid request length %u for opcode %u unique %llu (buffer %zu)\n",
+			 hdr->len, hdr->opcode, (unsigned long long) hdr->unique, buf_len);
 		res = -EIO;
 		goto out;
 	}
@@ -359,8 +368,13 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 
 	res = fuse_darwin_read_exact(fd, (char *) buf + sizeof(*hdr),
 				     body_len);
-	if (res <= 0)
+	if (res <= 0) {
+		fuse_log(FUSE_LOG_ERR,
+				 "fuse: failed reading request body for opcode %u unique %llu: %s\n",
+				 hdr->opcode, (unsigned long long) hdr->unique,
+				 strerror(-res));
 		goto out;
+	}
 
 	res = (int) hdr->len;
 
