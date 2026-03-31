@@ -7,9 +7,11 @@ foreach prog: [ 'test_write_cache', 'test_setattr', 'hello' ]
                      dependencies: thread_dep,
                      install: false)
 endforeach
-td += executable('test_syscalls', 'test_syscalls.c',
-                 include_directories: include_dirs,
-                 install: false)
+if host_machine.system() != 'darwin'
+    td += executable('test_syscalls', 'test_syscalls.c',
+                     include_directories: include_dirs,
+                     install: false)
+endif
 td += executable('readdir_inode', 'readdir_inode.c',
                  include_directories: include_dirs,
                  install: false)
