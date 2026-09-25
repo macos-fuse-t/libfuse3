@@ -36,11 +36,136 @@
 static int quiet_mode;
 static int debug_mode;
 
-static pid_t cpid = -1;
-static pthread_t mount_wait_thread;
-static int monitor_fd = -1;
-static pthread_mutex_t darwin_read_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t darwin_write_lock = PTHREAD_MUTEX_INITIALIZER;
+/*
+ * Per-session (per-fd) mount bookkeeping. cpid/monitor_fd/
+ * mount_wait_thread were file-scope globals, so mounting a second session
+ * clobbered the first session's helper/monitor record, and unmounting one
+ * mount could close another mount's monitor fd or reap its helper.
+ */
+struct darwin_mount_state {
+	int fd;
+	pid_t cpid;
+	int monitor_fd;
+	pthread_t wait_thread;
+	int have_wait_thread;
+	struct darwin_mount_state *next;
+};
+
+static pthread_mutex_t darwin_mounts_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct darwin_mount_state *darwin_mounts;
+
+static struct darwin_mount_state *darwin_mount_new(void)
+{
+	struct darwin_mount_state *ms = calloc(1, sizeof(*ms));
+
+	if (ms != NULL) {
+		ms->fd = -1;
+		ms->cpid = -1;
+		ms->monitor_fd = -1;
+	}
+	return ms;
+}
+
+static void darwin_mount_register(struct darwin_mount_state *ms, int fd)
+{
+	ms->fd = fd;
+	pthread_mutex_lock(&darwin_mounts_lock);
+	ms->next = darwin_mounts;
+	darwin_mounts = ms;
+	pthread_mutex_unlock(&darwin_mounts_lock);
+}
+
+static struct darwin_mount_state *darwin_mount_find_fd(int fd)
+{
+	struct darwin_mount_state *ms;
+
+	pthread_mutex_lock(&darwin_mounts_lock);
+	for (ms = darwin_mounts; ms != NULL; ms = ms->next) {
+		if (ms->fd == fd) {
+			pthread_mutex_unlock(&darwin_mounts_lock);
+			return ms;
+		}
+	}
+	pthread_mutex_unlock(&darwin_mounts_lock);
+	return NULL;
+}
+
+static void darwin_mount_drop_fd(int fd)
+{
+	struct darwin_mount_state **pp;
+
+	pthread_mutex_lock(&darwin_mounts_lock);
+	for (pp = &darwin_mounts; *pp != NULL; pp = &(*pp)->next) {
+		if ((*pp)->fd == fd) {
+			struct darwin_mount_state *dead = *pp;
+
+			*pp = dead->next;
+			pthread_mutex_unlock(&darwin_mounts_lock);
+			free(dead);
+			return;
+		}
+	}
+	pthread_mutex_unlock(&darwin_mounts_lock);
+}
+
+/*
+ * Per-session (per-fd) stream locks. These used to be file-scope
+ * global mutexes, which meant a second session's receive loop blocked behind
+ * the first session's blocking recv() forever (and vice versa). The registry
+ * is keyed by the session's comm fd; entries are dropped on unmount.
+ */
+struct darwin_stream_locks {
+	int fd;
+	pthread_mutex_t read_lock;
+	pthread_mutex_t write_lock;
+	struct darwin_stream_locks *next;
+};
+
+static pthread_mutex_t darwin_streams_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct darwin_stream_locks *darwin_streams;
+
+static struct darwin_stream_locks *darwin_locks_for_fd(int fd)
+{
+	struct darwin_stream_locks *locks;
+
+	pthread_mutex_lock(&darwin_streams_lock);
+	for (locks = darwin_streams; locks != NULL; locks = locks->next) {
+		if (locks->fd == fd) {
+			pthread_mutex_unlock(&darwin_streams_lock);
+			return locks;
+		}
+	}
+	locks = calloc(1, sizeof(*locks));
+	if (locks != NULL) {
+		locks->fd = fd;
+		pthread_mutex_init(&locks->read_lock, NULL);
+		pthread_mutex_init(&locks->write_lock, NULL);
+		locks->next = darwin_streams;
+		darwin_streams = locks;
+	}
+	pthread_mutex_unlock(&darwin_streams_lock);
+	return locks;
+}
+
+static void darwin_locks_drop_fd(int fd)
+{
+	struct darwin_stream_locks **pp;
+
+	pthread_mutex_lock(&darwin_streams_lock);
+	for (pp = &darwin_streams; *pp != NULL; pp = &(*pp)->next) {
+		if ((*pp)->fd == fd) {
+			struct darwin_stream_locks *dead = *pp;
+
+			*pp = dead->next;
+			pthread_mutex_unlock(&darwin_streams_lock);
+			pthread_mutex_destroy(&dead->read_lock);
+			pthread_mutex_destroy(&dead->write_lock);
+			free(dead);
+			return;
+		}
+	}
+	pthread_mutex_unlock(&darwin_streams_lock);
+}
 
 static void fuse_darwin_unlock_mutex(void *arg)
 {
@@ -333,6 +458,7 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 				       void *userdata)
 {
 	struct fuse_in_header *hdr = buf;
+	struct darwin_stream_locks *locks;
 	size_t body_len;
 	int res;
 
@@ -340,8 +466,12 @@ static ssize_t fuse_darwin_stream_read(int fd, void *buf, size_t buf_len,
 	if (buf_len < sizeof(*hdr))
 		return -EINVAL;
 
-	pthread_mutex_lock(&darwin_read_lock);
-	pthread_cleanup_push(fuse_darwin_unlock_mutex, &darwin_read_lock);
+	locks = darwin_locks_for_fd(fd);
+	if (locks == NULL)
+		return -ENOMEM;
+
+	pthread_mutex_lock(&locks->read_lock);
+	pthread_cleanup_push(fuse_darwin_unlock_mutex, &locks->read_lock);
 
 	res = fuse_darwin_read_exact(fd, buf, sizeof(*hdr));
 	if (res < 0) {
@@ -386,11 +516,15 @@ out:
 static ssize_t fuse_darwin_stream_writev(int fd, struct iovec *iov, int count,
 					 void *userdata)
 {
+	struct darwin_stream_locks *locks;
 	ssize_t res;
 
 	(void) userdata;
-	pthread_mutex_lock(&darwin_write_lock);
-	pthread_cleanup_push(fuse_darwin_unlock_mutex, &darwin_write_lock);
+	locks = darwin_locks_for_fd(fd);
+	if (locks == NULL)
+		return -ENOMEM;
+	pthread_mutex_lock(&locks->write_lock);
+	pthread_cleanup_push(fuse_darwin_unlock_mutex, &locks->write_lock);
 	res = writev(fd, iov, count);
 	pthread_cleanup_pop(1);
 	return res;
@@ -406,12 +540,23 @@ static const struct fuse_custom_io fuse_darwin_io = {
 
 void fuse_darwin_session_terminate(struct fuse_session *se)
 {
-	if (se != NULL && se->fd >= 0)
+	if (se != NULL && se->fd >= 0) {
+		struct darwin_mount_state *ms = darwin_mount_find_fd(se->fd);
+		char unmount_cmd[] = "unmount";
+
+		/*
+		 * Deliver the helper's own unmount command before
+		 * shutting the socket down. Otherwise a runtime close never
+		 * reaches the helper, which falls back to SIGTERM/SIGKILL and
+		 * leaves the kernel NFS mount entry behind.
+		 */
+		(void) send(se->fd, unmount_cmd, strlen(unmount_cmd), 0);
 		(void) shutdown(se->fd, SHUT_RDWR);
 
-	if (monitor_fd >= 0) {
-		close(monitor_fd);
-		monitor_fd = -1;
+		if (ms != NULL && ms->monitor_fd >= 0) {
+			close(ms->monitor_fd);
+			ms->monitor_fd = -1;
+		}
 	}
 }
 
@@ -463,7 +608,8 @@ static void fuse_wait_for_child_exit(pid_t pid)
 	}
 }
 
-static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
+static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts,
+			   struct darwin_mount_state *ms)
 {
 	int fd = -1;
 	int fds[2];
@@ -510,11 +656,11 @@ static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
 	setsockopt(fds[1], SOL_SOCKET, SO_RCVBUF, &sndsize, sizeof(sndsize));
 	setsockopt(fds[1], SOL_SOCKET, SO_SNDBUF, &sndsize, sizeof(sndsize));
 
-	cpid = fork();
-	if (cpid == -1)
+	ms->cpid = fork();
+	if (ms->cpid == -1)
 		goto out_close_all;
 
-	if (cpid == 0) {
+	if (ms->cpid == 0) {
 		char daemon_path[PROC_PIDPATHINFO_MAXSIZE];
 		char commfd[16];
 		char rwsize_str[64];
@@ -594,7 +740,7 @@ static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
 	close(fds[0]);
 	close(mon_fds[0]);
 	fd = fds[1];
-	monitor_fd = mon_fds[1];
+	ms->monitor_fd = mon_fds[1];
 
 	if (getenv("FUSE_NO_MOUNT") == NULL) {
 		struct fuse_mount_core_wait_arg *arg;
@@ -604,11 +750,12 @@ static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
 			goto out_fail_fd;
 
 		arg->fd = mon_fds[1];
-		if (pthread_create(&mount_wait_thread, NULL, &fuse_mount_core_wait,
+		if (pthread_create(&ms->wait_thread, NULL, &fuse_mount_core_wait,
 				   arg) != 0) {
 			free(arg);
 			goto out_fail_fd;
 		}
+		ms->have_wait_thread = 1;
 	}
 
 	free(mount_prog_path);
@@ -617,7 +764,7 @@ static int fuse_mount_core(const char *mountpoint, struct mount_opts *mopts)
 out_fail_fd:
 	close(fd);
 	close(mon_fds[1]);
-	monitor_fd = -1;
+	ms->monitor_fd = -1;
 	fd = -1;
 	goto out_free;
 out_close_all:
@@ -674,32 +821,33 @@ void fuse_mount_version(void)
 void fuse_kern_unmount(const char *mountpoint, int fd)
 {
 	char unmount_cmd[] = "unmount";
+	struct darwin_mount_state *ms = darwin_mount_find_fd(fd);
 
 	(void) mountpoint;
 	if (fd > 0) {
 		(void) send(fd, unmount_cmd, strlen(unmount_cmd), 0);
+		darwin_locks_drop_fd(fd);
 		close(fd);
 	}
 
-	if (monitor_fd >= 0) {
-		close(monitor_fd);
-		monitor_fd = -1;
-	}
+	if (ms != NULL) {
+		if (ms->monitor_fd >= 0)
+			close(ms->monitor_fd);
 
-	if (cpid != -1) {
-		fuse_wait_for_child_exit(cpid);
-		cpid = -1;
-	}
+		if (ms->cpid != -1)
+			fuse_wait_for_child_exit(ms->cpid);
 
-	if (mount_wait_thread) {
-		pthread_join(mount_wait_thread, NULL);
-		mount_wait_thread = 0;
+		if (ms->have_wait_thread)
+			pthread_join(ms->wait_thread, NULL);
+
+		darwin_mount_drop_fd(fd);
 	}
 }
 
 int fuse_kern_mount(struct fuse_session *se, const char *mountpoint,
 		    struct mount_opts *mo)
 {
+	struct darwin_mount_state *ms;
 	int fd;
 	int res;
 
@@ -717,9 +865,16 @@ int fuse_kern_mount(struct fuse_session *se, const char *mountpoint,
 	if (mo->ishelp)
 		return 0;
 
-	fd = fuse_mount_core(mountpoint, mo);
-	if (fd < 0)
+	ms = darwin_mount_new();
+	if (ms == NULL)
 		return -1;
+
+	fd = fuse_mount_core(mountpoint, mo, ms);
+	if (fd < 0) {
+		free(ms);
+		return -1;
+	}
+	darwin_mount_register(ms, fd);
 
 	if (se == NULL)
 		return fd;
@@ -727,6 +882,8 @@ int fuse_kern_mount(struct fuse_session *se, const char *mountpoint,
 		res = fuse_session_custom_io(se, &fuse_darwin_io,
 					    sizeof(struct fuse_custom_io), fd);
 	if (res != 0) {
+		darwin_locks_drop_fd(fd);
+		darwin_mount_drop_fd(fd);
 		close(fd);
 		return -1;
 	}
